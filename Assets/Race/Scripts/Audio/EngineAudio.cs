@@ -51,6 +51,7 @@ public class EngineAudio : MonoBehaviour
 
     AudioSource mainSrc, oneShots;
     AudioSource wavIdle, wavLow, wavMid, wavHigh, wavOffload, wavTurbo;
+    AudioLowPassFilter lpfIdle, lpfLow, lpfMid, lpfHigh, lpfOffload;
     Rigidbody carRb;
     bool hasCustomEngineLoops;
     static AudioClip clunk, thud, gun, radio, customKerbClip;
@@ -237,12 +238,12 @@ public class EngineAudio : MonoBehaviour
         {
             hasCustomEngineLoops = true;
             muteSynthEngine = true;
-            wavIdle = MakeLoop("WAV_Idle", cIdle);
-            wavLow = MakeLoop("WAV_Low", cLow);
-            wavMid = MakeLoop("WAV_Mid", cMid);
-            wavHigh = MakeLoop("WAV_High", cHigh);
+            wavIdle = MakeLoop("WAV_Idle", cIdle, out lpfIdle);
+            wavLow = MakeLoop("WAV_Low", cLow, out lpfLow);
+            wavMid = MakeLoop("WAV_Mid", cMid, out lpfMid);
+            wavHigh = MakeLoop("WAV_High", cHigh, out lpfHigh);
             var cOff = Load("engine_offload");
-            if (cOff != null) wavOffload = MakeLoop("WAV_Offload", cOff);
+            if (cOff != null) wavOffload = MakeLoop("WAV_Offload", cOff, out lpfOffload);
             var cTur = Load("turbo");
             if (cTur != null) wavTurbo = MakeLoop("WAV_Turbo", cTur);
         }
@@ -250,14 +251,16 @@ public class EngineAudio : MonoBehaviour
         {
             hasCustomEngineLoops = true;
             muteSynthEngine = true;
-            wavIdle = MakeLoop("WAV_Idle", singleClip);
-            wavLow = MakeLoop("WAV_Low", singleClip);
-            wavMid = MakeLoop("WAV_Mid", singleClip);
-            wavHigh = MakeLoop("WAV_High", singleClip);
+            wavIdle = MakeLoop("WAV_Idle", singleClip, out lpfIdle);
+            wavLow = MakeLoop("WAV_Low", singleClip, out lpfLow);
+            wavMid = MakeLoop("WAV_Mid", singleClip, out lpfMid);
+            wavHigh = MakeLoop("WAV_High", singleClip, out lpfHigh);
         }
     }
 
-    AudioSource MakeLoop(string n, AudioClip clip)
+    AudioSource MakeLoop(string n, AudioClip clip) => MakeLoop(n, clip, out _);
+
+    AudioSource MakeLoop(string n, AudioClip clip, out AudioLowPassFilter lpf)
     {
         var go = new GameObject(n);
         go.transform.SetParent(transform, false);
@@ -266,6 +269,9 @@ public class EngineAudio : MonoBehaviour
         a.loop = true;
         a.spatialBlend = 0f;
         a.volume = 0f;
+        lpf = go.AddComponent<AudioLowPassFilter>();
+        lpf.cutoffFrequency = 2400f;
+        lpf.lowpassResonanceQ = 1.05f;
         a.Play();
         return a;
     }
@@ -410,20 +416,29 @@ public class EngineAudio : MonoBehaviour
 
         if (hasCustomEngineLoops)
         {
-            float baseGain = running ? volume * Mathf.Lerp(0.55f, 1.0f, smoothThrottle) : 0f;
+            float cutMul = 1f - Mathf.Max(limiterCut * 0.78f, shiftCut * 0.88f);
+            float baseGain = running ? volume * Mathf.Lerp(0.52f, 1.0f, smoothThrottle) * cutMul : 0f;
             float wIdle = Mathf.Clamp01(1f - rpm01 * 3.2f);
             float wLow = Mathf.Clamp01(1f - Mathf.Abs(rpm01 - 0.30f) * 3.2f);
             float wMid = Mathf.Clamp01(1f - Mathf.Abs(rpm01 - 0.62f) * 3.0f);
             float wHigh = Mathf.Clamp01((rpm01 - 0.58f) * 2.6f);
             float wSum = Mathf.Max(0.001f, wIdle + wLow + wMid + wHigh);
-            float pScale = Mathf.Lerp(0.82f, 1.32f, rpm01);
-            wavIdle.volume = baseGain * (wIdle / wSum); wavIdle.pitch = Mathf.Lerp(0.85f, 1.25f, rpm01 * 2f);
-            wavLow.volume = baseGain * (wLow / wSum);   wavLow.pitch = pScale * 0.95f;
-            wavMid.volume = baseGain * (wMid / wSum);   wavMid.pitch = pScale;
-            wavHigh.volume = baseGain * (wHigh / wSum); wavHigh.pitch = Mathf.Lerp(0.88f, 1.28f, rpm01);
+            float pScale = Mathf.Lerp(0.84f, 1.24f, rpm01);
+            wavIdle.volume = baseGain * Mathf.Sqrt(wIdle / wSum); wavIdle.pitch = Mathf.Lerp(0.88f, 1.18f, rpm01 * 2f);
+            wavLow.volume = baseGain * Mathf.Sqrt(wLow / wSum);   wavLow.pitch = pScale * 0.96f;
+            wavMid.volume = baseGain * Mathf.Sqrt(wMid / wSum);   wavMid.pitch = pScale;
+            wavHigh.volume = baseGain * Mathf.Sqrt(wHigh / wSum); wavHigh.pitch = Mathf.Lerp(0.90f, 1.22f, rpm01);
+
+            float cutoff = Mathf.Lerp(1050f, 4100f, Mathf.Clamp01(smoothThrottle * 0.65f + rpm01 * 0.35f));
+            if (lpfIdle != null) lpfIdle.cutoffFrequency = cutoff * 0.82f;
+            if (lpfLow != null) lpfLow.cutoffFrequency = cutoff * 0.92f;
+            if (lpfMid != null) lpfMid.cutoffFrequency = cutoff;
+            if (lpfHigh != null) lpfHigh.cutoffFrequency = cutoff * 1.10f;
+            if (lpfOffload != null) lpfOffload.cutoffFrequency = cutoff * 0.85f;
+
             if (wavOffload != null)
             {
-                wavOffload.volume = running ? volume * Mathf.Clamp01((0.35f - smoothThrottle) * 2f) * rpm01 * 0.7f : 0f;
+                wavOffload.volume = running ? volume * Mathf.Clamp01((0.35f - smoothThrottle) * 2f) * rpm01 * 0.7f * cutMul : 0f;
                 wavOffload.pitch = pScale;
             }
             if (wavTurbo != null)
@@ -565,10 +580,23 @@ public class EngineAudio : MonoBehaviour
                 float sA = exhaustLpA.Process((float)System.Math.Tanh((harm * 0.54f + pulseResA * 0.58f) * drive));
                 float sB = exhaustLpB.Process((float)System.Math.Tanh((harm * 0.54f + pulseResB * 0.58f + 0.02f) * drive));
 
-                crackle *= crackDecay;
-                float pop = crackle > 0.01f ? crackBp.Process(Noise() * crackle) * 1.9f : 0f;
+                // Automatic level control for punchy consistency across RPM range
+                float mono = sA + sB;
+                rms += 0.0006f * (mono * mono - rms);
+                float target = 0.42f / Mathf.Sqrt(Mathf.Max(rms, 0.0005f));
+                agc += 0.001f * (Mathf.Clamp(target, 0.35f, 2.6f) - agc);
 
-                // Subtle band-limited turbo air spool & lift-off flutter (zero pure-sine whistle)
+                eL = (sA * 0.60f + sB * 0.40f) * agc * g;
+                delay[delayPos] = (sB * 0.60f + sA * 0.40f) * agc * g;
+                eR = delay[(delayPos - delaySamples + delay.Length) % delay.Length];
+                delayPos = (delayPos + 1) % delay.Length;
+            }
+
+            // Overrun crackle & turbo/wastegate FX layer (active for both WAV and synth modes)
+            if (g > 0.0005f)
+            {
+                crackle *= crackDecay;
+                float pop = crackle > 0.01f ? crackBp.Process(Noise() * crackle) * 1.4f : 0f;
                 float hybridFx = 0f;
                 if (prof.turbo)
                 {
@@ -585,17 +613,9 @@ public class EngineAudio : MonoBehaviour
                         hybridFx += Noise() * flutter * wg * 0.08f;
                     }
                 }
-
-                // Automatic level control for punchy consistency across RPM range
-                float mono = sA + sB;
-                rms += 0.0006f * (mono * mono - rms);
-                float target = 0.42f / Mathf.Sqrt(Mathf.Max(rms, 0.0005f));
-                agc += 0.001f * (Mathf.Clamp(target, 0.35f, 2.6f) - agc);
-
-                eL = ((sA * 0.60f + sB * 0.40f) * agc + pop + hybridFx) * g;
-                delay[delayPos] = ((sB * 0.60f + sA * 0.40f) * agc + pop + hybridFx) * g;
-                eR = delay[(delayPos - delaySamples + delay.Length) % delay.Length];
-                delayPos = (delayPos + 1) % delay.Length;
+                float fx = (pop + hybridFx) * g;
+                eL += fx;
+                eR += fx;
             }
 
             // Kerb rumble
